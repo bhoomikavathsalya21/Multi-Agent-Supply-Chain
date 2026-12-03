@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Procurement Agents</title>
+<script src="/static/vendor/chart.umd.min.js"></script>
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<header>
+  <div>
+    <h1>Multi-Agent Procurement Optimizer</h1>
+    <p class="sub">Market Research · Vendor · Buyer agents negotiating over a SQLite ERP</p>
+  </div>
+  <div class="hdr-right">
+    <a class="link" href="/workflow">Workflow view →</a>
+    <span id="mode" class="badge">…</span>
+    <button class="ghost" id="resetBtn" title="Re-seed the database">Reset data</button>
+  </div>
+</header>
+
+<main>
+  <section class="card" id="inventoryCard">
+    <h2>Inventory <span class="muted">(click a row)</span></h2>
+    <div class="table-wrap">
+      <table id="invTable">
+        <thead><tr><th>Product</th><th class="num">Stock</th><th class="num">Days cover</th><th class="num">14d demand</th><th class="num">Uplift</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card" id="detailCard">
+    <div class="row-between">
+      <h2 id="detailTitle">Select a product</h2>
+      <div class="run-ctl">
+        <label>Max rounds <input id="rounds" type="number" min="1" max="8" value="4"></label>
+        <button id="runBtn" disabled>▶ Run agents</button>
+      </div>
+    </div>
+    <div class="chart-box"><canvas id="salesChart"></canvas></div>
+    <div class="grid2">
+      <div><h3>Vendors (public catalog)</h3><table id="vendorTable" class="compact"><tbody></tbody></table></div>
+      <div><h3>Our purchase price history</h3><div id="priceStats" class="stats"></div></div>
+    </div>
+  </section>
+
+  <section class="card wide">
+    <div class="row-between">
+      <h2>Agent workflow</h2>
+      <span class="muted" id="runMeta"></span>
+    </div>
+    <ol class="pipeline" id="pipeline">
+      <li data-node="market_research">Market Research</li>
+      <li data-node="vendor">Vendor</li>
+      <li data-node="buyer">Buyer</li>
+      <li data-node="supplier">Supplier</li>
+      <li data-node="finalize">Procurement Mgr</li>
+    </ol>
+    <div class="grid-run">
+      <div id="transcript" class="transcript"><p class="muted empty">Run the agents to see them collaborate here.</p></div>
+      <div>
+        <h3>Negotiation</h3>
+        <div class="chart-box small"><canvas id="negoChart"></canvas></div>
+        <div id="outcome" class="outcome"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card wide">
+    <h2>Purchase orders <span class="muted">(human-in-the-loop approval)</span></h2>
+    <div class="table-wrap">
+      <table id="poTable">
+        <thead><tr><th>#</th><th>Created</th><th>Product</th><th>Vendor</th><th class="num">Qty</th><th class="num">Unit ₹</th><th class="num">Total ₹</th><th>Status</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>

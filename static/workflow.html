@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Workflow View</title>
+<link rel="stylesheet" href="/static/styles.css">
+<script src="/static/vendor/mermaid.min.js"></script>
+<style>
+  main.wf { grid-template-columns: minmax(320px, 1.1fr) minmax(320px, 1fr); }
+  #diagram { display: flex; justify-content: center; min-height: 420px; }
+  #diagram svg { max-width: 100%; height: auto; }
+  /* node states driven by the live SSE stream */
+  #diagram .node.visited rect, #diagram .node.visited path, #diagram .node.visited polygon { fill: #e3f5ec !important; stroke: #1a8f5a !important; stroke-width: 2px !important; }
+  #diagram .node.active rect, #diagram .node.active path, #diagram .node.active polygon { fill: #2f5bea !important; stroke: #1d3fb8 !important; stroke-width: 3px !important; }
+  #diagram .node.active .nodeLabel, #diagram .node.active p { color: #fff !important; }
+  #diagram .node.active { filter: drop-shadow(0 0 8px rgba(47,91,234,.55)); }
+  .ctl { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+  .ctl select, .ctl input { padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; font: inherit; background: #fff; }
+  .ctl input { width: 56px; }
+  .legend { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; font-size: 13px; margin-top: 8px; }
+  .legend code { background: #f1f3f6; padding: 1px 6px; border-radius: 4px; }
+  .trace { list-style: none; margin: 0; padding: 0; max-height: 360px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+  .trace li { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; cursor: pointer; font-size: 13px; }
+  .trace li:hover { background: #f8f9fc; }
+  .trace li.sel { border-color: var(--accent); background: #eef2ff; }
+  .trace .n { font-weight: 700; margin-right: 6px; }
+  .trace .t { color: var(--muted); display: block; margin-top: 2px; }
+  pre#state { background: #0f172a; color: #e2e8f0; border-radius: 8px; padding: 12px; font-size: 12px; max-height: 360px; overflow: auto; margin: 0; white-space: pre-wrap; word-break: break-word; }
+  .counter { font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Agent Workflow — live LangGraph view</h1>
+    <p class="sub">This diagram is generated from the compiled graph in <code>app/graph.py</code>. Nodes light up as each agent runs.</p>
+  </div>
+  <div class="hdr-right">
+    <a class="link" href="/">← Dashboard</a>
+    <span id="mode" class="badge">…</span>
+  </div>
+</header>
+
+<main class="wf">
+  <section class="card">
+    <h2>Graph</h2>
+    <div id="diagram"><p class="muted">Loading graph…</p></div>
+    <div class="legend">
+      <b>───▶</b><span>Fixed edge: always goes to the next node (<code>add_edge</code>)</span>
+      <b>- - -▶</b><span>Conditional edge: a router function decides (<code>add_conditional_edges</code>)</span>
+      <span style="color:#2f5bea">■</span><span>Agent running now</span>
+      <span style="color:#1a8f5a">■</span><span>Agent already ran this run</span>
+    </div>
+    <h3>Routers (who decides the dotted arrows)</h3>
+    <div class="legend">
+      <code>vendor</code><span><code>route_after_vendor</code>: reorder needed → buyer, else → finalize</span>
+      <code>buyer</code><span><code>route_after_buyer</code>: offer → supplier, accept / walk_away → finalize</span>
+      <code>supplier</code><span><code>route_after_supplier</code>: counter → buyer, accept / reject → finalize</span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Run</h2>
+    <div class="ctl">
+      <select id="sku"></select>
+      <label>Rounds <input id="rounds" type="number" min="1" max="8" value="4"></label>
+      <label>Speed
+        <select id="speed">
+          <option value="300">Fast</option>
+          <option value="1200" selected>Teaching (1.2s/step)</option>
+          <option value="2500">Slow</option>
+        </select>
+      </label>
+      <button id="runBtn">▶ Run</button>
+    </div>
+    <p class="muted">Steps: <b class="counter" id="steps">0</b> · Negotiation round: <b class="counter" id="round">0</b> · Tokens: <b class="counter" id="tokens">0</b></p>
+    <h3>Execution trace (click a step to see the state it wrote)</h3>
+    <ol class="trace" id="trace"></ol>
+  </section>
+
+  <section class="card wide">
+    <h2>State update <span class="muted" id="stateTitle">(select a step)</span></h2>
+    <p class="muted">Each agent returns only the keys it changes. LangGraph merges them into the shared <code>ProcurementState</code>; <code>offers</code>, <code>messages</code> and <code>tokens</code> are appended/added, not overwritten.</p>
+    <pre id="state">—</pre>
+  </section>
+</main>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const steps = [];           // every SSE update received
+let queue = [], timer = null, tokens = 0;
+
+mermaid.initialize({ startOnLoad: false, securityLevel: "loose", theme: "default",
+  flowchart: { htmlLabels: true, useMaxWidth: true } });
+
+async function init() {
+  const [status, products, graph] = await Promise.all(
+    ["/api/status", "/api/products", "/api/graph"].map((u) => fetch(u).then((r) => r.json())));
+  $("#mode").textContent = status.mode === "mock" ? "Mock LLM (offline rules)" : `Groq · ${status.model}`;
+  $("#mode").className = "badge" + (status.mode === "mock" ? " mock" : "");
+  $("#rounds").value = status.max_rounds;
+  $("#sku").innerHTML = products.map((p) =>
+    `<option value="${p.sku}">${p.name} (${p.days_of_cover}d cover)</option>`).join("");
+  const low = products.find((p) => p.days_of_cover < 5);
+  if (low) $("#sku").value = low.sku;
+  const { svg } = await mermaid.render("lg", graph.mermaid);
+  $("#diagram").innerHTML = svg;
+}
+
+const nodeEl = (name) => document.querySelector(`#diagram g.node[id^="flowchart-${name}-"]`);
+
+function highlight(name) {
+  document.querySelectorAll("#diagram g.node.active").forEach((g) => { g.classList.remove("active"); g.classList.add("visited"); });
+  const el = nodeEl(name);
+  if (el) { el.classList.remove("visited"); el.classList.add("active"); }
+}
+
+function summary(node, u) {
+  const m = (u.messages || [])[0];
+  if (node === "start") return `run ${u.run_id} · ${u.mode}`;
+  if (!m) return "";
+  const price = m.data && m.data.price != null ? ` @ ₹${m.data.price}` : "";
+  return `${m.kind.toUpperCase()}${price} — ${m.text}`;
+}
+
+function addTrace(node, u) {
+  steps.push({ node, u });
+  const i = steps.length - 1;
+  const li = document.createElement("li");
+  li.innerHTML = `<span class="n">${i}. ${node}</span><span class="t">${summary(node, u)}</span>`;
+  li.onclick = () => showState(i, li);
+  $("#trace").appendChild(li);
+  $("#trace").scrollTop = $("#trace").scrollHeight;
+  showState(i, li);
+}
+
+function showState(i, li) {
+  document.querySelectorAll("#trace li").forEach((x) => x.classList.remove("sel"));
+  li.classList.add("sel");
+  const { node, u } = steps[i];
+  const copy = JSON.parse(JSON.stringify(u));
+  if (copy.forecast) copy.forecast.daily = `[${copy.forecast.daily.length} daily values hidden]`;
+  $("#stateTitle").textContent = `— step ${i}: ${node} returned`;
+  $("#state").textContent = JSON.stringify(copy, null, 2);
+}
+
+function processNext() {
+  const ev = queue.shift();
+  if (!ev) return;
+  const { node, update } = ev;
+  if (node === "done") {
+    highlight("__end__"); clearInterval(timer); timer = null; $("#runBtn").disabled = false; return;
+  }
+  if (node === "start") highlight("__start__"); else highlight(node);
+  if (node !== "start") $("#steps").textContent = Number($("#steps").textContent) + 1;
+  if (update.round) $("#round").textContent = update.round;
+  tokens += update.tokens || 0; $("#tokens").textContent = tokens;
+  addTrace(node, update);
+}
+
+function run() {
+  $("#runBtn").disabled = true;
+  $("#trace").innerHTML = ""; $("#state").textContent = "—"; steps.length = 0; queue = []; tokens = 0;
+  ["steps", "round", "tokens"].forEach((id) => $("#" + id).textContent = 0);
+  document.querySelectorAll("#diagram g.node").forEach((g) => g.classList.remove("active", "visited"));
+  const es = new EventSource(`/api/run/stream?sku=${$("#sku").value}&max_rounds=${$("#rounds").value}`);
+  es.onmessage = (e) => { const ev = JSON.parse(e.data); queue.push(ev); if (ev.node === "done") es.close(); };
+  es.onerror = () => { es.close(); queue.push({ node: "done" }); };
+  // events are buffered and replayed at teaching speed so students can follow along
+  timer = setInterval(processNext, Number($("#speed").value));
+}
+
+$("#runBtn").onclick = run;
+init();
+</script>
+</body>
+</html>
